@@ -21,12 +21,13 @@ type (
 )
 
 func (api *HttpDagServ) Get(ctx context.Context, c cid.Cid) (format.Node, error) {
-	r, err := api.core().Block().Get(ctx, path.FromCid(c))
+	resp, err := api.core().getBlockResponse(ctx, path.FromCid(c))
 	if err != nil {
 		return nil, err
 	}
+	defer resp.Close()
 
-	data, err := io.ReadAll(r)
+	data, err := io.ReadAll(resp.Output)
 	if err != nil {
 		return nil, err
 	}
