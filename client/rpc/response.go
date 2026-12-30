@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 
 	"github.com/ipfs/boxo/files"
 	cmds "github.com/ipfs/go-ipfs-cmds"
@@ -104,6 +105,7 @@ func (r *Request) Send(c *http.Client) (*Response, error) {
 
 	contentType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil {
+		_ = resp.Body.Close()
 		return nil, err
 	}
 
@@ -158,12 +160,13 @@ func (r *Request) Send(c *http.Client) (*Response, error) {
 
 func (r *Request) getURL() string {
 	values := make(url.Values)
-	for _, arg := range r.Args {
-		values.Add("arg", arg)
+	if len(r.Args) > 0 {
+		// Prevent an "arg" option from appending into the caller's backing array.
+		values["arg"] = slices.Clip(r.Args)
 	}
 	for k, v := range r.Opts {
 		values.Add(k, v)
 	}
 
-	return fmt.Sprintf("%s/%s?%s", r.ApiBase, r.Command, values.Encode())
+	return r.ApiBase + "/" + r.Command + "?" + values.Encode()
 }
