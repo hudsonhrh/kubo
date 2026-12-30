@@ -36,7 +36,13 @@ type Result struct {
 func toRawCids(set *cid.Set) (*cid.Set, error) {
 	newSet := cid.NewSet()
 	err := set.ForEach(func(c cid.Cid) error {
-		newSet.Add(cid.NewCidV1(cid.Raw, c.Hash()))
+		// Only the exact CIDv1/raw prefix can be reused byte-for-byte.
+		// Avoid copying the multihash and rebuilding these common leaf CIDs.
+		const rawPrefix = "\x01\x55"
+		if !strings.HasPrefix(c.KeyString(), rawPrefix) {
+			c = cid.NewCidV1(cid.Raw, c.Hash())
+		}
+		newSet.Add(c)
 		return nil
 	})
 	return newSet, err

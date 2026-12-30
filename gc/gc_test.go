@@ -2,6 +2,7 @@ package gc
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -33,6 +34,11 @@ func TestGC(t *testing.T) {
 
 	var expectedKept []multihash.Multihash
 	var expectedDiscarded []multihash.Multihash
+
+	raw := merkledag.NewRawNode([]byte("directly pinned raw block"))
+	require.NoError(t, dserv.Add(ctx, raw))
+	require.NoError(t, pinner.PinWithMode(ctx, raw.Cid(), pin.Direct, ""))
+	expectedKept = append(expectedKept, raw.Cid().Hash())
 
 	// add some pins
 	for range 5 {
@@ -144,4 +150,61 @@ func toMHs(cids []cid.Cid) []multihash.Multihash {
 		res[i] = c.Hash()
 	}
 	return res
+}
+
+func TestToRawCids(t *testing.T) {
+	input := cid.NewSet()
+	got, err := toRawCids(input)
+	require.NoError(t, err)
+	require.Zero(t, got.Len())
+
+	h := merkledag.NewRawNode([]byte("shared")).Cid().Hash()
+	other := merkledag.NewRawNode([]byte("other")).Cid().Hash()
+	keys := []cid.Cid{
+		cid.NewCidV0(h),
+		cid.NewCidV1(cid.DagProtobuf, h),
+		cid.NewCidV1(cid.Raw, h),
+		cid.NewCidV1(cid.DagCBOR, other),
+		cid.NewCidV1(cid.Raw, multihash.Multihash{0, 1, 42}),
+		// Preserve the previous normalization even for undefined CIDs
+		// and unchecked, non-minimal multihash encodings.
+		cid.Undef,
+		cid.NewCidV1(cid.Raw, multihash.Multihash{0x80, 0, 0}),
+	}
+	want := cid.NewSet()
+	for _, c := range keys {
+		input.Add(c)
+		want.Add(cid.NewCidV1(cid.Raw, c.Hash()))
+	}
+	got, err = toRawCids(input)
+	require.NoError(t, err)
+	require.ElementsMatch(t, want.Keys(), got.Keys())
+	require.ElementsMatch(t, keys, input.Keys())
+}
+
+func BenchmarkToRawCids(b *testing.B) {
+	for _, tc := range []struct {
+		name       string
+		rawPercent int
+	}{{"Raw", 100}, {"Mixed90PctRaw", 90}, {"DagPB", 0}} {
+		b.Run(tc.name, func(b *testing.B) {
+			set := cid.NewSet()
+			for i := range 10000 {
+				h, err := multihash.Sum([]byte(strconv.Itoa(i)), multihash.SHA2_256, -1)
+				require.NoError(b, err)
+				codec := uint64(cid.DagProtobuf)
+				if i%100 < tc.rawPercent {
+					codec = cid.Raw
+				}
+				set.Add(cid.NewCidV1(codec, h))
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				got, err := toRawCids(set)
+				if err != nil || got.Len() != set.Len() {
+					b.Fatalf("unexpected conversion result: %v", err)
+				}
+			}
+		})
+	}
 }
