@@ -32,9 +32,10 @@ type Result struct {
 	Error      error
 }
 
-// converts a set of CIDs with different codecs to a set of CIDs with the raw codec.
-func toRawCids(set *cid.Set) (*cid.Set, error) {
-	newSet := cid.NewSet()
+// toRawCids builds the sweep lookup using the raw codec reported by the blockstore.
+func toRawCids(set *cid.Set) (map[cid.Cid]struct{}, error) {
+	// Different codecs can share a multihash, so the input size is an upper bound.
+	newSet := make(map[cid.Cid]struct{}, set.Len())
 	err := set.ForEach(func(c cid.Cid) error {
 		// Only the exact CIDv1/raw prefix can be reused byte-for-byte.
 		// Avoid copying the multihash and rebuilding these common leaf CIDs.
@@ -42,7 +43,7 @@ func toRawCids(set *cid.Set) (*cid.Set, error) {
 		if !strings.HasPrefix(c.KeyString(), rawPrefix) {
 			c = cid.NewCidV1(cid.Raw, c.Hash())
 		}
-		newSet.Add(c)
+		newSet[c] = struct{}{}
 		return nil
 	})
 	return newSet, err
@@ -105,7 +106,7 @@ func GC(ctx context.Context, bs bstore.GCBlockstore, dstor dstore.Datastore, pn 
 		}
 
 		// The blockstore reports raw blocks. We need to remove the codecs from the CIDs.
-		gcs, err = toRawCids(gcs)
+		marked, err := toRawCids(gcs)
 		if err != nil {
 			select {
 			case output <- Result{Error: err}:
@@ -135,7 +136,7 @@ func GC(ctx context.Context, bs bstore.GCBlockstore, dstor dstore.Datastore, pn 
 				}
 				// NOTE: assumes that all CIDs returned by the keychain are _raw_ CIDv1 CIDs.
 				// This means we keep the block as long as we want it somewhere (CIDv1, CIDv0, Raw, other...).
-				if !gcs.Has(k) {
+				if _, keep := marked[k]; !keep {
 					err := bs.DeleteBlock(ctx, k)
 					removed++
 					if err != nil {

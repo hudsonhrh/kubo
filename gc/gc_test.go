@@ -40,6 +40,23 @@ func TestGC(t *testing.T) {
 	require.NoError(t, pinner.PinWithMode(ctx, raw.Cid(), pin.Direct, ""))
 	expectedKept = append(expectedKept, raw.Cid().Hash())
 
+	// Keep a recursive CIDv0 DAG-PB pin and its child, but collect an unrelated CIDv0 block.
+	v0Node := func(data string) *merkledag.ProtoNode {
+		n := merkledag.NodeWithData([]byte(data))
+		require.NoError(t, n.SetCidBuilder(cid.V0Builder{}))
+		return n
+	}
+	child := v0Node("pinned child")
+	parent := v0Node("pinned root")
+	require.NoError(t, parent.AddNodeLink("child", child))
+	unpinned := v0Node("unpinned")
+	for _, n := range []*merkledag.ProtoNode{child, parent, unpinned} {
+		require.NoError(t, dserv.Add(ctx, n))
+	}
+	require.NoError(t, pinner.PinWithMode(ctx, parent.Cid(), pin.Recursive, ""))
+	expectedKept = append(expectedKept, parent.Cid().Hash(), child.Cid().Hash())
+	expectedDiscarded = append(expectedDiscarded, unpinned.Cid().Hash())
+
 	// add some pins
 	for range 5 {
 		// direct
@@ -156,7 +173,7 @@ func TestToRawCids(t *testing.T) {
 	input := cid.NewSet()
 	got, err := toRawCids(input)
 	require.NoError(t, err)
-	require.Zero(t, got.Len())
+	require.Empty(t, got)
 
 	h := merkledag.NewRawNode([]byte("shared")).Cid().Hash()
 	other := merkledag.NewRawNode([]byte("other")).Cid().Hash()
@@ -171,37 +188,51 @@ func TestToRawCids(t *testing.T) {
 		cid.Undef,
 		cid.NewCidV1(cid.Raw, multihash.Multihash{0x80, 0, 0}),
 	}
-	want := cid.NewSet()
+	want := make(map[cid.Cid]struct{})
 	for _, c := range keys {
 		input.Add(c)
-		want.Add(cid.NewCidV1(cid.Raw, c.Hash()))
+		want[cid.NewCidV1(cid.Raw, c.Hash())] = struct{}{}
 	}
 	got, err = toRawCids(input)
 	require.NoError(t, err)
-	require.ElementsMatch(t, want.Keys(), got.Keys())
+	require.Equal(t, want, got)
 	require.ElementsMatch(t, keys, input.Keys())
 }
 
 func BenchmarkToRawCids(b *testing.B) {
 	for _, tc := range []struct {
-		name       string
-		rawPercent int
-	}{{"Raw", 100}, {"Mixed90PctRaw", 90}, {"DagPB", 0}} {
+		name        string
+		rawPercent  int
+		v0, aliases bool
+	}{
+		{name: "Raw", rawPercent: 100},
+		{name: "Mixed90PctRaw", rawPercent: 90},
+		{name: "DagPB"},
+		{name: "CIDv0", v0: true},
+		{name: "Aliases", aliases: true},
+	} {
 		b.Run(tc.name, func(b *testing.B) {
 			set := cid.NewSet()
-			for i := range 10000 {
+			const count = 10000
+			for i := range count {
 				h, err := multihash.Sum([]byte(strconv.Itoa(i)), multihash.SHA2_256, -1)
 				require.NoError(b, err)
-				codec := uint64(cid.DagProtobuf)
-				if i%100 < tc.rawPercent {
-					codec = cid.Raw
+				switch {
+				case tc.v0:
+					set.Add(cid.NewCidV0(h))
+				case tc.aliases:
+					set.Add(cid.NewCidV1(cid.Raw, h))
+					set.Add(cid.NewCidV1(cid.DagProtobuf, h))
+				case i%100 < tc.rawPercent:
+					set.Add(cid.NewCidV1(cid.Raw, h))
+				default:
+					set.Add(cid.NewCidV1(cid.DagProtobuf, h))
 				}
-				set.Add(cid.NewCidV1(codec, h))
 			}
 			b.ReportAllocs()
 			for b.Loop() {
 				got, err := toRawCids(set)
-				if err != nil || got.Len() != set.Len() {
+				if err != nil || len(got) != count {
 					b.Fatalf("unexpected conversion result: %v", err)
 				}
 			}
