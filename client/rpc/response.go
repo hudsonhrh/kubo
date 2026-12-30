@@ -105,6 +105,7 @@ func (r *Request) Send(c *http.Client) (*Response, error) {
 
 	contentType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil {
+		_ = resp.Body.Close()
 		return nil, err
 	}
 

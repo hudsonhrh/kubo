@@ -71,6 +71,23 @@ func TestRPCGet(t *testing.T) {
 	}
 }
 
+func TestRPCGetMalformedMediaTypeClosesBody(t *testing.T) {
+	c := merkledag.NewRawNode([]byte("partial")).Cid()
+	var body *trackedBody
+	api := blockClient(t, func(*http.Request) (*http.Response, error) {
+		body = &trackedBody{Reader: bytes.NewBufferString("partial")}
+		resp := blockResponse(body)
+		resp.Header.Set("Content-Type", "invalid/")
+		return resp, nil
+	})
+	_, err := api.Dag().Get(t.Context(), c)
+	require.Error(t, err)
+	require.True(t, body.closed)
+	_, err = api.Block().Get(t.Context(), path.FromCid(c))
+	require.Error(t, err)
+	require.True(t, body.closed)
+}
+
 func TestRPCGetErrors(t *testing.T) {
 	c := merkledag.NewRawNode([]byte("partial")).Cid()
 	for _, tc := range []struct {
