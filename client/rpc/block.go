@@ -75,22 +75,34 @@ func (api *BlockAPI) Put(ctx context.Context, r io.Reader, opts ...caopts.BlockP
 }
 
 func (api *BlockAPI) Get(ctx context.Context, p path.Path) (io.Reader, error) {
-	resp, err := api.core().Request("block/get", p.String()).Send(ctx)
+	resp, err := api.core().getBlockResponse(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	if resp.Error != nil {
-		return nil, parseErrNotFoundWithFallbackToError(resp.Error)
-	}
-
-	// TODO: make get return ReadCloser to avoid copying
 	defer resp.Close()
+
 	b := new(bytes.Buffer)
 	if _, err := io.Copy(b, resp.Output); err != nil {
 		return nil, err
 	}
-
 	return b, nil
+}
+
+// getBlockResponse returns a successful response for the caller to close.
+func (api *HttpApi) getBlockResponse(ctx context.Context, p path.Path) (*Response, error) {
+	resp, err := api.Request("block/get", p.String()).Send(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		// The not-found parser treats an empty message as success.
+		// Preserve the RPC error even when the server omitted its message.
+		if err := parseErrNotFoundWithFallbackToError(resp.Error); err != nil {
+			return nil, err
+		}
+		return nil, resp.Error
+	}
+	return resp, nil
 }
 
 func (api *BlockAPI) Rm(ctx context.Context, p path.Path, opts ...caopts.BlockRmOption) error {
